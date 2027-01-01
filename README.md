@@ -11,7 +11,7 @@
 除了生成单次总结外，项目还提供历史报告管理、全文搜索、群聊活跃热力图、内容屏蔽、多群定时生成以及 MCP Server 等功能。
 
 <!-- release-readme:current-version:start -->
-> 当前版本：**v1.2.4**
+> 当前版本：**v1.2.5**
 <!-- release-readme:current-version:end -->
 <!-- release-readme:release-status:start -->
 > 当前主要面向 Windows 桌面环境。
@@ -206,8 +206,8 @@ MCP Server 属于高级功能。软件自身生成总结时使用用户配置的
 当前正式版本主要面向 Windows x64。用户可从 [最新版下载页](https://github.com/bluntvoice/wechat-chat-summary/releases/latest) 下载：
 
 ```text
-WeChat-Chat-Summary_1.2.4_x64-setup.exe
-WeChat-Chat-Summary_1.2.4_x64-setup.exe.sha256
+WeChat-Chat-Summary_1.2.5_x64-setup.exe
+WeChat-Chat-Summary_1.2.5_x64-setup.exe.sha256
 ```
 
 安装步骤：
@@ -429,6 +429,13 @@ wechat-chat-summary
 ## 版本更新日志
 
 <!-- release-readme:history -->
+
+### v1.2.5
+
+- **新增**：软件内 AI API 原生支持 Google Gemini（桌面端设置页与命令行），零新增依赖，独立保存 API Key 与已测试模型，支持官方基址与自定义反代地址；
+- **新增**：支持可选 Gemini 思考深度（Thinking Level），默认跟随模型默认，可按需选择 `minimal / low / medium / high / xhigh`；
+- **修复**：修复「其他 / 未归类资源」中引用回复 URL 误归属回复者、资源摘要误抓其他成员无关发言，以及 HTML/PNG 中发言人昵称与时间换行错位的问题；
+- **优化**：历史中心资源卡片补显资源标题，Gemini 连接测试预留思考输出预算并兼容响应模型快照后缀。
 
 ### v1.2.4
 

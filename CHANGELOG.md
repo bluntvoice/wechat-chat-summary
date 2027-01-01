@@ -4,10 +4,60 @@
 
 <!-- 新版本由 release.yml 插入到此行之后 -->
 
-## [Unreleased]
+## [1.2.5] - 2027-01-01
 
-- 新增原生 Google Gemini API 支持（桌面端设置页与命令行），支持独立密钥与模型记忆及可选思考深度（Thinking Level）。
-- 修复「其他 / 未归类资源」中引用回复 URL 误归属回复者、上下文串入他人无关发言以及 HTML/PNG 昵称与时间换行错位的问题，并在历史中心资源卡片补显标题。
+### 版本亮点
+
+> v1.2.5 为软件内 AI API 新增原生 Google Gemini 支持，并修复「其他 / 未归类资源」的人员归属错位与排版换行问题。
+
+- **原生 Google Gemini 接入**：零新增第三方依赖，直连 `generateContent` 接口，通过请求头 `x-goog-api-key` 传递密钥，支持官方基址与自建反向代理。
+- **独立密钥与可选思考深度**：为 Gemini 独立保存 API Key 和已通过测试的模型记录，提供「跟随模型默认」及 `minimal / low / medium / high / xhigh` 思考深度选项。
+- **资源人员归属准确**：提取正文链接时忽略 `↳ 回复：` 之后的被引用原文与 XML，优先保留卡片自带摘要，不再把其他成员无关聊天挂到当前资源下。
+- **排版与历史预览修正**：修复 HTML / PNG 中资源发言人昵称被强行拆行导致与时间错位的问题，并在历史中心资源卡片补显资源标题。
+
+## 新增
+
+### 原生 Google Gemini API 支持
+
+- 桌面端「设置 → AI API 模式」新增 **Google Gemini** 服务类型，默认填充官方接口基址 `https://generativelanguage.googleapis.com/v1beta` 与推荐模型 `gemini-helium`，也支持填写自定义反代基址。
+- 内置建议模型包含 `gemini-helium`、`gemini-4-neon`、`gemini-4-carbon`、`gemini-3.5-flash-lite`，仍允许手动输入任意非空模型标识（自动兼容并剥离 `models/` 前缀），测试通过的模型自动记忆在本地下拉列表。
+- 新增可选 **思考深度 (Thinking Level)** 配置，默认「跟随模型默认」，可按所用模型能力手动选择 `minimal`、`low`、`medium`、`high` 或 `xhigh`。
+- Gemini API Key 独立保存在本机私有配置文件 `secrets.env` 中，与 DeepSeek、OpenAI Compatible 密钥及配置字段完全隔离；生成页同步正确展示当前 AI 服务名称。
+- 命令行新增 `--provider gemini`、`--gemini-thinking-level` 以及 `GEMINI_API_KEY`、`GEMINI_MODEL`、`GEMINI_API_URL`、`GEMINI_THINKING_LEVEL` 环境变量支持。
+
+## 修复
+
+### 「其他 / 未归类资源」对应人员错位与排版换行
+
+- 提取普通链接时先剥离 `↳ 回复：` 之后的被引用内容与微信原始 XML，避免把他人分享的链接或微信内部域名错归属到回复者，同时保留发言人在回复正文内主动贴出的新链接。
+- 链接/文件卡片优先展示资源自带摘要，仅补充同一发言人 3 分钟内的相近说明并过滤撤回提示，不再把其他成员的无关聊天拼入当前资源卡片。
+- 修复报告 HTML / PNG 中 `.resource-item` 样式误将 `<strong class="topic-member">` 渲染为块级元素、导致昵称与 `· 时间` 分裂换行的排版错位问题。
+
+## 优化
+
+- 历史中心资源预览卡片补显资源标题，便于直接核对分享内容与对应成员。
+- Gemini 连接测试自动为思考过程预留 `1024` 输出预算并兼容 Google 响应模型 `modelVersion` 的快照后缀；结构化生成阶段自动过滤 `thought` 思考片段，遇 `MAX_TOKENS` 立即中止且不保存残缺报告。
+- 将 Gemini 思考深度纳入阶段缓存指纹，切换思考深度后自动重新分析，避免复用旧缓存。
+
+## 使用与升级说明
+
+- 原有 DeepSeek 和 OpenAI Compatible 的 API Key、配置及定时总结任务均完整保留；如需切换至 Google Gemini，请在设置页单独填入 Gemini API Key，测试连接通过后保存即可。
+- 默认推荐模型为 `gemini-helium`，请根据自身账号可用模型调整；不确定某模型支持的思考深度档位时建议保持「跟随模型默认」。
+- 从测试版升级时，请安装下方正式版安装包；正式版不带“测试版”标识，升级仅替换 `program` 目录，保留本机配置与历史数据。
+
+## 下载
+
+| 平台 | 架构 | 文件 |
+|------|------|------|
+| Windows | x64 | WeChat-Chat-Summary_1.2.5_x64-setup.exe |
+| Windows | x64 | WeChat-Chat-Summary_1.2.5_x64-setup.exe.sha256 |
+
+> [!WARNING]
+> Windows 安装包仍未进行代码签名，请从本项目官方 GitHub Release 下载，并使用同名 .sha256 文件核对完整性。
+
+**完整变更日志**：[v1.2.4 → v1.2.5](https://github.com/bluntvoice/wechat-chat-summary/compare/v1.2.4...v1.2.5)
+
+
 
 ## [1.2.4] - 2026-11-07
 
