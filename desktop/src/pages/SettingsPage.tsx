@@ -8,10 +8,15 @@ import {
   WECHAT_DATA_ANALYSIS_RELEASES,
   type DataSourceCheckResult,
 } from "../services/wechatDataSource";
-import { INITIAL_SETTINGS, type McpServerStatus, type Settings } from "../types/desktop";
+import { INITIAL_SETTINGS, PROVIDER_LABELS, type McpServerStatus, type Settings } from "../types/desktop";
 
 const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
-const DEEPSEEK_MODEL_SUGGESTIONS = ["deepseek-v4-flash", "deepseek-v4-pro"];
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta";
+const MODEL_SUGGESTIONS: Record<Settings["provider"], string[]> = {
+  deepseek: ["deepseek-v4-flash", "deepseek-v4-pro"],
+  gemini: ["gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"],
+  "openai-compatible": [],
+};
 
 function ModelCombobox({
   provider,
@@ -28,10 +33,8 @@ function ModelCombobox({
   const [activeIndex, setActiveIndex] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const options = Array.from(new Set([
-    ...(provider === "deepseek" ? DEEPSEEK_MODEL_SUGGESTIONS : []),
-    ...rememberedModels,
-  ]));
+  const suggestions = MODEL_SUGGESTIONS[provider];
+  const options = Array.from(new Set([...suggestions, ...rememberedModels]));
   const listboxId = `model-options-${provider}`;
 
   useEffect(() => {
@@ -60,7 +63,7 @@ function ModelCombobox({
         aria-expanded={open}
         aria-controls={listboxId}
         aria-activedescendant={open && options.length ? `${listboxId}-${activeIndex}` : undefined}
-        placeholder={provider === "deepseek" ? "例如 deepseek-v4-flash" : "例如 gpt-4.1-mini"}
+        placeholder={"例如 " + (suggestions[0] ?? "gpt-4.1-mini")}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
@@ -110,7 +113,7 @@ function ModelCombobox({
         onClick={() => chooseModel(model)}
       >
         <span>{model}</span>
-        <small>{DEEPSEEK_MODEL_SUGGESTIONS.includes(model) ? "内置建议" : "已通过连接测试"}</small>
+        <small>{suggestions.includes(model) ? "内置建议" : "已通过连接测试"}</small>
       </button>) : <p>暂无已验证模型；测试成功后会自动加入这里。</p>}
     </div>}
   </div>;
@@ -180,8 +183,9 @@ export default function SettingsPage({
     setSettings((current) => ({
       ...current,
       provider,
-      api_url: provider === "deepseek" ? DEEPSEEK_URL : "",
-      model: provider === "deepseek" ? "deepseek-v4-flash" : "",
+      api_url: provider === "deepseek" ? DEEPSEEK_URL : provider === "gemini" ? GEMINI_URL : "",
+      model: MODEL_SUGGESTIONS[provider][0] ?? "",
+      gemini_thinking_level: "",
       thinking: provider === "deepseek" ? current.thinking : false,
     }));
   }
@@ -194,7 +198,7 @@ export default function SettingsPage({
       const saved = await bridge<Settings>("save_settings", { settings: payload });
       setSettings((current) => ({ ...current, ...saved }));
       setApiKey("");
-      setMessage(`设置已保存；当前 Provider：${saved.provider === "deepseek" ? "DeepSeek" : "OpenAI Compatible"}。`);
+      setMessage(`设置已保存；当前 Provider：${PROVIDER_LABELS[saved.provider]}。`);
     } catch (error) {
       setMessage(`保存失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -295,9 +299,11 @@ export default function SettingsPage({
     }
   }
 
-  const keyConfigured = settings.provider === "deepseek"
-    ? settings.deepseek_api_key_configured
-    : settings.openai_compatible_api_key_configured;
+  const keyConfigured = {
+    deepseek: settings.deepseek_api_key_configured,
+    gemini: settings.gemini_api_key_configured,
+    "openai-compatible": settings.openai_compatible_api_key_configured,
+  }[settings.provider];
   const endpoint = mcpStatus?.endpoint || `http://127.0.0.1:${settings.mcp_port}/mcp`;
 
   return <div className="workspace settings-workspace">
@@ -324,7 +330,7 @@ export default function SettingsPage({
       <section className="settings-section">
         <div className="settings-section-head"><div><span>2</span><h2>AI API 模式</h2></div><button className="button secondary" disabled={busy} onClick={testAi}>测试 API</button></div>
         <div className="field-grid ai-provider-grid">
-          <label className="ai-provider-field"><span>AI 服务类型</span><select value={settings.provider} onChange={(event) => changeProvider(event.target.value as Settings["provider"])}><option value="deepseek">DeepSeek</option><option value="openai-compatible">OpenAI Compatible</option></select></label>
+          <label className="ai-provider-field"><span>AI 服务类型</span><select value={settings.provider} onChange={(event) => changeProvider(event.target.value as Settings["provider"])}><option value="deepseek">DeepSeek</option><option value="gemini">Google Gemini</option><option value="openai-compatible">OpenAI Compatible</option></select></label>
           <label className="ai-model-field">
             <span>模型</span>
             <ModelCombobox
@@ -335,10 +341,34 @@ export default function SettingsPage({
             />
           </label>
           <small className="field-hint wide ai-model-hint">可直接输入任意非空模型标识；下拉列表始终可展开，测试成功的模型会保存在本机供后续选择。</small>
-          <label className="wide"><span>{settings.provider === "deepseek" ? "API URL" : "Base URL / Chat Completions URL"}</span><input placeholder={settings.provider === "deepseek" ? DEEPSEEK_URL : "https://example.com/v1"} value={settings.api_url} onChange={(event) => setSettings({ ...settings, api_url: event.target.value })} /></label>
+          <label className="wide">
+            <span>{settings.provider === "gemini" ? "API Base URL" : settings.provider === "deepseek" ? "API URL" : "Base URL / Chat Completions URL"}</span>
+            <input
+              placeholder={settings.provider === "gemini" ? GEMINI_URL : settings.provider === "deepseek" ? DEEPSEEK_URL : "https://example.com/v1"}
+              value={settings.api_url}
+              onChange={(event) => setSettings({ ...settings, api_url: event.target.value })}
+            />
+          </label>
           <label className="wide"><span>API Key {keyConfigured && !apiKey ? <em>本机已保存</em> : null}</span><input type="password" autoComplete="off" placeholder={keyConfigured ? "留空则继续使用当前 Provider 已保存的 Key" : "输入 API Key"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} /></label>
         </div>
         {settings.provider === "deepseek" && <div className="provider-options"><label className="switch-row"><span><strong>思考模式</strong><small>启用 DeepSeek Thinking</small></span><label className="switch"><input type="checkbox" checked={settings.thinking} onChange={(event) => setSettings({ ...settings, thinking: event.target.checked })} /><span /></label></label><label><span>推理强度 (Reasoning Effort)</span><select disabled={!settings.thinking} value={settings.reasoning_effort} onChange={(event) => setSettings({ ...settings, reasoning_effort: event.target.value as Settings["reasoning_effort"] })}><option value="high">High</option><option value="max">Max</option></select></label></div>}
+        {settings.provider === "gemini" && <div className="provider-options">
+          <label>
+            <span>思考深度 (Thinking Level)</span>
+            <select
+              value={settings.gemini_thinking_level}
+              onChange={(event) => setSettings({ ...settings, gemini_thinking_level: event.target.value as Settings["gemini_thinking_level"] })}
+            >
+              <option value="">跟随模型默认</option>
+              <option value="minimal">Minimal</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
+            </select>
+          </label>
+          <small className="field-hint">可用档位因模型而异。不确定时请选择“跟随模型默认”。</small>
+        </div>}
         <p className="privacy-copy">API 模式下，软件会把完成分析所需的聊天文本发送给你配置的 AI 服务商。API Key 仅保存在本机私有配置，不写入 SQLite、日志或报告。</p>
       </section>
 

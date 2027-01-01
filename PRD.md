@@ -28,7 +28,7 @@
 - 通过 UTF-8 JSONL 桥接复用 Python `group_insight`；
 - WeChatDataAnalysis 连接测试、群聊读取与群聊搜索；
 - 单日及自定义日期范围；
-- DeepSeek / OpenAI Compatible API 设置与连接测试；
+- DeepSeek / Google Gemini / OpenAI Compatible API 设置与连接测试；
 - 用户选择独立报告根目录；
 - 真实生成 JSON、HTML 和 300 DPI PNG；
 - 生成后打开图片、报告数据目录或群聊报告目录；
@@ -44,7 +44,7 @@ v0.2.0 已完成以下基础能力：
 - 从 WeChatDataAnalysis 现有字段提取普通 URL、链接卡片和文件元数据，同主题链接与文件合并归类，无法可靠识别时进入“其他 / 未归类”；
 - 群成员名称按“群昵称 → 微信网名 → 微信账号 ID”解析，不使用当前用户设置的联系人备注；名称字段中的 `U+007F`（DEL）占位字符在匹配前自动移除。同一显示名同时映射到两个及以上不同账号，或显示名误绑为另一成员账号 ID 时，视为上游昵称异常。已配置本地上游源码目录时，按需启动仅监听本机的临时修复分支服务，以相同数据源复读同一范围；复读通过相同昵称校验且消息 ID 与数量完全覆盖正式服务结果后才采用，随后关闭。复读不可用时，按发送者账号逐一读取实时联系人资料并使用微信网名；仍只能得到账号 ID 时允许统计与诊断继续，但停止报告生成。确认属于真实同名时，按账号 ID 稳定排序并在当次报告显示为“昵称（01）”“昵称（02）”；群关键词在统计层进行规范化去重；疑似微信红包领取页或红包素材链接不进入资源整理；
 - AI prompt 增加正式讨论、暂时讨论、闲聊、玩笑、调侃、夸张与反话区分，并通过 `tone`、`confidence` 后处理阻止低可信内容进入结论、开放问题和风险；
-- 桌面端默认单日选择，记忆上次成功生成的群聊，标记已有历史报告，支持显式保存 API 设置、手动填写当前服务商支持的模型标识（DeepSeek V4 Flash / Pro 仅作为非限制性建议）并核验 API 实际响应模型、真实阶段进度、无控制台窗口启动，以及分别打开 PNG、HTML 和报告目录。
+- 桌面端默认单日选择，记忆上次成功生成的群聊，标记已有历史报告，支持显式保存 API 设置、手动填写当前服务商支持的模型标识（DeepSeek 和 Gemini 的内置模型仅供建议）并核验 API 实际响应模型、真实阶段进度、无控制台窗口启动，以及分别打开 PNG、HTML 和报告目录。
 - 桌面端支持可关闭的每日定时生成：固定一个群聊和时间，可选择生成触发当日或昨日的报告；仅在软件保持运行时触发，每个自然日最多自动尝试一次，本版本不创建 Windows 后台任务。
 - 报告生成后支持人工逐项屏蔽所有内容模块条目，并在本机重新渲染为递增新版本；该流程不重新读取聊天、不再次调用 AI。屏蔽版仅显示所属时间与“已屏蔽，建议在群内查看”，不显示标题、参与者、总结、引用或资源详情，被屏蔽正文不进入新版本 JSON、HTML、PNG 或 FTS 索引；原报告继续保留。
 - “轻松插曲”不作为对外报告模块展示；玩笑、调侃和反话的内部识别仍用于严肃内容过滤。
@@ -104,7 +104,7 @@ Stable Release 必须在同一次版本提交中同步 README 的当前正式版
 三项指标切换；已有报告的日期可以跳转历史中心。
 
 第六阶段当前已完成 AI Provider 结构整理、独立设置页和本机 MCP Server：软件自身生成继续使用
-DeepSeek / OpenAI Compatible API；MCP Server 则由外部 MCP Host 调用，二者共享数据读取、统计、
+DeepSeek / Google Gemini / OpenAI Compatible API；MCP Server 则由外部 MCP Host 调用，二者共享数据读取、统计、
 Report Schema 2.2、渲染和历史能力，但调用链互不依赖。本阶段没有实现 MCP Client。
 
 MCP Server 默认关闭，仅监听 `127.0.0.1` 的 Streamable HTTP；由桌面程序托管子进程，软件退出时
@@ -243,9 +243,13 @@ Task Scheduler 或云端调度。
 
 ### 5.2 API 模式
 
-支持 DeepSeek 与通用 OpenAI Compatible API。通用 Chat Completions、JSON 响应、重试、超时、
-模型、URL 和连接测试时的响应模型核验由公共客户端实现；DeepSeek 单独扩展 Thinking、Reasoning Effort 和余额接口，
-通用 Provider 请求不得携带这些 DeepSeek 专属字段。至少可配置：
+支持 DeepSeek、Google Gemini 与通用 OpenAI Compatible API。三者分开保存密钥和已测试模型，共用 JSON 解析、重试与错误脱敏。切换服务时清空未保存的明文 Key，使用所选服务的地址和模型默认值。
+
+- DeepSeek 和 OpenAI Compatible 使用 Chat Completions。Thinking、Reasoning Effort 和余额查询仅属于 DeepSeek。
+- Google Gemini 使用原生 `generateContent`。默认模型为 `gemini-helium`，可指定官方或反向代理基址。仅 Gemini 显示思考深度，默认跟随模型，可选 Minimal、Low、Medium、High、XHigh，支持的档位因模型而异。切换深度后不得误用原阶段缓存。
+- Gemini 连接测试使用 1024 个输出 token，其他服务使用 32 个。Gemini 响应模型支持大小写不敏感的精确匹配或连字符分隔的快照后缀。思考片段不参与 JSON 拼接，遇到 `MAX_TOKENS` 立即停止，不自动重试、修复或保存不完整报告。
+
+至少可配置：
 
 - API Base URL；
 - API Key；

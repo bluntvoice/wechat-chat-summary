@@ -17,6 +17,9 @@ from .settings import (
     DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_DEEPSEEK_REASONING_EFFORT,
     DEFAULT_DEEPSEEK_THINKING,
+    DEFAULT_GEMINI_API_URL,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_STRUCTURED_STAGE_MAX_TOKENS,
     DEFAULT_STRUCTURED_STAGE_MAX_TOKENS_THINKING,
 )
@@ -78,31 +81,68 @@ def normalize_chat_completions_url(value: str, provider: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
 
 
-class OpenAICompatibleClient(LLMClientProtocol):
-    """通用 OpenAI Compatible Chat Completions JSON 客户端。"""
+def normalize_gemini_model(model: str) -> str:
+    name = (model or "").strip()
+    if name.lower().startswith("models/"):
+        name = name[len("models/"):].strip()
+    if not name:
+        raise ValueError("模型名称不能为空。")
+    return name
 
-    def __init__(
-        self,
-        api_key: str,
-        model: str,
-        api_url: str = "",
-        timeout: int = 180,
-        max_retries: int = 3,
-        allow_json_repair: bool = False,
-    ) -> None:
-        """初始化客户端配置和限频/重试参数。"""
-        self.provider = "openai-compatible"
-        self.api_key = (api_key or "").strip()
-        self.model = (model or "").strip()
-        if not self.api_key:
-            raise ValueError("AI API Key 不能为空。")
-        if not self.model:
-            raise ValueError("模型名称不能为空。")
-        self.api_url = normalize_chat_completions_url(api_url, self.provider)
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self.allow_json_repair = allow_json_repair
-        self.last_response_model = ""
+
+def normalize_gemini_thinking_level(value: str | None) -> str:
+    level = "" if value is None else str(value).strip().lower()
+    if level in {"", "default", "auto"}:
+        return DEFAULT_GEMINI_THINKING_LEVEL
+    if level not in {"minimal", "low", "medium", "high", "xhigh"}:
+        raise ValueError("Gemini 思考深度仅支持跟随模型默认、minimal、low、medium、high 或 xhigh。")
+    return level
+
+
+def normalize_gemini_api_url(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("API URL 不能为空。")
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Gemini API URL 的主机或端口无效。") from None
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("API URL 不得包含用户名或密码。")
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname or port == 0
+            or "\\" in parsed.netloc or any(c.isspace() for c in parsed.netloc)):
+        raise ValueError("API URL 必须是有效的 http/https 地址。")
+    for name, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+        if name.lower() in {"key", "api_key", "api-key", "x-goog-api-key"}:
+            raise ValueError("请在独立的 API Key 字段填写密钥，不能放入 Gemini API URL。")
+    segments = parsed.path.rstrip("/").split("/")
+    if "models" in segments:
+        segments = segments[:segments.index("models")]
+    path = "/".join(segments).rstrip("/")
+    if not path.endswith(("/v1beta", "/v1")):
+        path += "/v1beta"
+    return parsed._replace(path=path, fragment="").geturl()
+
+
+def normalize_provider_api_url(value: str, provider: str) -> str:
+    if provider == "gemini":
+        return normalize_gemini_api_url(value)
+    return normalize_chat_completions_url(value, provider)
+
+
+class _JSONClient(LLMClientProtocol):
+    """各接口共用的 JSON 解析、重试、修复及错误脱敏。"""
+
+    api_key: str
+    timeout: int
+    max_retries: int
+    allow_json_repair: bool
+
+    def _request_content(
+        self, system_prompt: str, user_prompt: str, max_tokens: int | None, temperature: float,
+    ) -> str:
+        raise NotImplementedError
 
     def chat_json(
         self,
@@ -146,11 +186,86 @@ class OpenAICompatibleClient(LLMClientProtocol):
                 time.sleep(attempt * 2)
         raise RuntimeError(f"{self.provider} 调用失败: {last_error}") from last_error
 
-    def _redact_error(self, error: Exception) -> Exception:
+    def _redact_error(self, error: Exception) -> RuntimeError:
         """避免上游错误正文回显当前 API Key。"""
 
         message = str(error).replace(self.api_key, "[REDACTED]")
         return RuntimeError(message)
+
+    def _read_response(self, request: urllib.request.Request) -> dict[str, Any]:
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+            safe_detail = detail.replace(self.api_key, "[REDACTED]")
+            error = RuntimeError(f"HTTP {exc.code} {exc.reason}: {safe_detail[:1000]}")
+            raise self._redact_error(error) from None
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise self._redact_error(exc) from None
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{self.provider} 返回了非对象响应")
+        return parsed
+
+    def _repair_json(self, broken_json: str, max_tokens: int | None) -> str:
+        """在 Provider 返回 JSON 截断或损坏时请求模型修复。"""
+        candidate = extract_json_object(broken_json) or broken_json
+        candidate = candidate.strip()
+        if not candidate:
+            raise ValueError("empty broken json")
+
+        repair_system_prompt = """
+你是一个 JSON 修复器。你会收到一段损坏或截断的 JSON。
+
+要求：
+1. 只输出一个合法 JSON 对象。
+2. 不要添加 markdown、解释、注释。
+3. 尽量保留原字段和原值。
+4. 若局部截断无法恢复，删除损坏字段或把该字段改为空数组/空字符串，但必须保持整体 JSON 合法。
+5. 所有括号、引号、逗号都必须正确闭合。
+""".strip()
+        repair_user_prompt = f"""
+请把下面这段损坏 JSON 修复成合法 JSON 对象，只输出修复后的 JSON：
+
+{candidate}
+""".strip()
+        return self._request_content(
+            system_prompt=repair_system_prompt,
+            user_prompt=repair_user_prompt,
+            max_tokens=min(max_tokens, 4096) if max_tokens is not None else 4096,
+            temperature=0.0,
+        )
+
+
+class OpenAICompatibleClient(_JSONClient):
+    """通用 OpenAI Compatible Chat Completions JSON 客户端。"""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        api_url: str = "",
+        timeout: int = 180,
+        max_retries: int = 3,
+        allow_json_repair: bool = False,
+    ) -> None:
+        """初始化客户端配置和限频/重试参数。"""
+        self.provider = "openai-compatible"
+        self.api_key = (api_key or "").strip()
+        self.model = (model or "").strip()
+        if not self.api_key:
+            raise ValueError("AI API Key 不能为空。")
+        if not self.model:
+            raise ValueError("模型名称不能为空。")
+        self.api_url = normalize_chat_completions_url(api_url, self.provider)
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.allow_json_repair = allow_json_repair
+        self.last_response_model = ""
 
     def _request_content(
         self,
@@ -176,22 +291,7 @@ class OpenAICompatibleClient(LLMClientProtocol):
             },
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw = response.read().decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
-            if detail:
-                safe_detail = detail.replace(self.api_key, "[REDACTED]")
-                raise RuntimeError(f"HTTP {exc.code} {exc.reason}: {safe_detail[:1000]}") from exc
-            raise
-        parsed = json.loads(raw)
-        if not isinstance(parsed, dict):
-            raise ValueError(f"{self.provider} 返回了非对象响应")
+        parsed = self._read_response(request)
         self.last_response_model = str(parsed.get("model") or "").strip()
         choices = parsed.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -231,34 +331,94 @@ class OpenAICompatibleClient(LLMClientProtocol):
             payload["max_tokens"] = max_tokens
         return payload
 
-    def _repair_json(self, broken_json: str, max_tokens: int | None) -> str:
-        """在 Provider 返回 JSON 截断或损坏时请求模型修复。"""
-        candidate = extract_json_object(broken_json) or broken_json
-        candidate = candidate.strip()
-        if not candidate:
-            raise ValueError("empty broken json")
 
-        repair_system_prompt = """
-你是一个 JSON 修复器。你会收到一段损坏或截断的 JSON。
+class GeminiClient(_JSONClient):
+    """使用原生 generateContent 接口请求 JSON。"""
 
-要求：
-1. 只输出一个合法 JSON 对象。
-2. 不要添加 markdown、解释、注释。
-3. 尽量保留原字段和原值。
-4. 若局部截断无法恢复，删除损坏字段或把该字段改为空数组/空字符串，但必须保持整体 JSON 合法。
-5. 所有括号、引号、逗号都必须正确闭合。
-""".strip()
-        repair_user_prompt = f"""
-请把下面这段损坏 JSON 修复成合法 JSON 对象，只输出修复后的 JSON：
+    def __init__(
+        self,
+        api_key: str,
+        model: str = DEFAULT_GEMINI_MODEL,
+        api_url: str = DEFAULT_GEMINI_API_URL,
+        timeout: int = 180,
+        max_retries: int = 3,
+        allow_json_repair: bool = False,
+        thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
+    ) -> None:
+        self.provider = "gemini"
+        self.api_key = (api_key or "").strip()
+        if not self.api_key or "\n" in self.api_key or "\r" in self.api_key:
+            raise ValueError("Gemini API Key 必须是非空单行文本。")
+        self.model = normalize_gemini_model(model)
+        self.api_url = normalize_gemini_api_url(api_url)
+        self.thinking_level = normalize_gemini_thinking_level(thinking_level)
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.allow_json_repair = allow_json_repair
+        self.last_response_model = ""
 
-{candidate}
-""".strip()
-        return self._request_content(
-            system_prompt=repair_system_prompt,
-            user_prompt=repair_user_prompt,
-            max_tokens=min(max_tokens, 4096) if max_tokens is not None else 4096,
-            temperature=0.0,
+    def _build_payload(
+        self, system_prompt: str, user_prompt: str, max_tokens: int | None, temperature: float,
+    ) -> dict[str, Any]:
+        generation_config: dict[str, Any] = {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+        }
+        if max_tokens is not None and max_tokens > 0:
+            generation_config["maxOutputTokens"] = max_tokens
+        if self.thinking_level:
+            generation_config["thinkingConfig"] = {"thinkingLevel": self.thinking_level.upper()}
+        return {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": generation_config,
+        }
+
+    def _request_content(
+        self, system_prompt: str, user_prompt: str, max_tokens: int | None, temperature: float,
+    ) -> str:
+        base = urllib.parse.urlsplit(self.api_url)
+        model = urllib.parse.quote(self.model, safe=".-_~")
+        url = base._replace(path=f"{base.path}/models/{model}:generateContent").geturl()
+        payload = self._build_payload(system_prompt, user_prompt, max_tokens, temperature)
+        request = urllib.request.Request(
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
         )
+        # 重定向时不将私有 Key 转发给其他地址。
+        request.add_unredirected_header("x-goog-api-key", self.api_key)
+        parsed = self._read_response(request)
+        version = str(parsed.get("modelVersion") or "").strip()
+        self.last_response_model = (
+            version[len("models/"):].strip() if version.lower().startswith("models/") else version
+        )
+        candidates = parsed.get("candidates")
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            feedback = parsed.get("promptFeedback")
+            if isinstance(feedback, dict) and feedback.get("blockReason"):
+                raise self._redact_error(RuntimeError(f"Gemini 请求被拦截：{feedback['blockReason']}"))
+            raise RuntimeError("Gemini 响应缺少 candidates。")
+        candidate = candidates[0]
+        reason = str(candidate.get("finishReason") or "").strip().upper()
+        if reason == "MAX_TOKENS":
+            raise OutputTruncatedError(
+                "Gemini 输出达到模型长度上限（MAX_TOKENS），内容尚未完成，"
+                "不会保存为完整报告或自动重试。请缩小时间范围或降低思考深度后手动重试。"
+            )
+        if reason and reason != "STOP":
+            message = str(candidate.get("finishMessage") or "").strip()
+            raise self._redact_error(RuntimeError(f"Gemini 输出被拦截或异常终止：{reason} {message}".rstrip()))
+        content = candidate.get("content")
+        parts = content.get("parts") if isinstance(content, dict) else None
+        if not isinstance(parts, list):
+            raise RuntimeError("Gemini 响应缺少 content.parts。")
+        text = "".join(
+            part["text"] for part in parts
+            if isinstance(part, dict) and part.get("thought") is not True and isinstance(part.get("text"), str)
+        )
+        if not text.strip():
+            raise RuntimeError("Gemini 未返回有效的非思考文本。")
+        return text
 
 
 class DeepSeekClient(OpenAICompatibleClient):
@@ -336,6 +496,8 @@ def llm_cache_identity(client: LLMClientProtocol | None) -> str:
     if client is None:
         return ""
     parts = [client.provider, client.model]
+    if client.provider == "gemini":
+        parts.append(f"thinking_level={getattr(client, 'thinking_level', '') or 'default'}")
     thinking_enabled = getattr(client, "thinking_enabled", None)
     if thinking_enabled is not None:
         parts.append("thinking=enabled" if thinking_enabled else "thinking=disabled")
@@ -402,6 +564,10 @@ def structured_stage_max_tokens_for_client(
     base_max_tokens: int = DEFAULT_STRUCTURED_STAGE_MAX_TOKENS,
 ) -> int:
     """为固定结构化阶段选择合适的输出预算。"""
+    if client is not None and client.provider == "gemini":
+        if getattr(client, "thinking_level", "") not in {"minimal", "low"}:
+            return max(base_max_tokens, DEFAULT_STRUCTURED_STAGE_MAX_TOKENS_THINKING)
+        return base_max_tokens
     if client is None or client.provider != "deepseek":
         return base_max_tokens
     if not getattr(client, "thinking_enabled", False):

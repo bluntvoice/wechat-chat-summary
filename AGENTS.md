@@ -178,8 +178,11 @@
   不改写 JSON/HTML 或创建版本；正常版、匿名版及屏蔽版均可使用，失败保留旧 PNG。
 - 重新生成创建最高 revision + 1，不覆盖旧报告或旧匿名版；同群同日任务须防并发，完整导出成功后才写历史，失败清理新产物并保留旧版本。
 
-- 已实现：真实数据 API、结构化统计、独立的 DeepSeek/OpenAI Compatible Provider、独立输出、
+- 已实现：真实数据 API、结构化统计、独立的 DeepSeek、Google Gemini 和 OpenAI Compatible Provider、独立输出、
   版本保留、300 DPI PNG、设置页、本机 Streamable HTTP MCP Server，以及源码可运行的 Windows 桌面端闭环。
+- 各 Provider 独立保存密钥与已测试模型，不得互用专属参数。Gemini 只用 Python 标准库调用原生
+  `generateContent`，密钥只放在 `x-goog-api-key` 请求头。默认思考深度省略 `thinkingConfig`，
+  显式深度纳入阶段缓存标识。跳过 `thought: true` 片段，连接测试预算为 1024，允许模型快照后缀。
 - AI Provider 的模型标识必须允许手动填写任意非空值；当前模型可以作为建议项展示，但不得用固定白名单阻止服务商发布的新模型。已知旧别名可继续规范化，未知标识应去除首尾空白后原样保留。
 - 报告 schema 当前为向后兼容的 2.2，并继续读取 2.0/2.1。HTML 与 PNG 必须共享完整正文，不得自动精简或维护
   两套内容结构。报告一级顺序为“今日总览 → 今日速览 → 今日主要话题 → AI 今日观察 →
@@ -210,7 +213,7 @@
   immutable task context，至少固定 `task_id/source/chat_id/chat_name/date_range/started_at/status/progress`；
   进度框只能读取真实任务上下文，不得读取当前 `selectedChat`、`selectedDate` 或其他表单状态。
 - 主窗口关闭默认缩小到系统托盘；左键图标或托盘菜单恢复窗口，退出菜单才真正退出并停止 MCP。托盘运行期间定时有效；重新启动跳过已错过的任务，从下一个正常定时时间恢复，不补跑。安装 / 卸载等待退出时，用户可从托盘菜单退出后重试。
-- 报告正文、主题摘要、AI 观察、引用和结尾不得按固定字符数截断并添加省略号；模型 `finish_reason=length` 必须显式失败，不自动重试、修复或续写，不保存为完整报告。
+- 报告正文、主题摘要、AI 观察、引用和结尾不得按固定字符数截断并添加省略号；模型 `finish_reason=length` 或 Gemini `finishReason=MAX_TOKENS` 必须显式失败，不自动重试、修复或续写，不保存为完整报告。
 - 软件内定时总结支持多个群聊独立任务，每个稳定 `chat_id` 最多一项；群名只作显示并可按 ID 刷新，
   不得按名称重绑。旧单群配置必须幂等迁移；到期任务按 `chat_id + report_date` 去重并串行执行，单项失败
   不得阻断后续任务。停用保留配置，删除必须二次确认；不得扩展为 Service、Task Scheduler 或云调度。

@@ -18,7 +18,7 @@ WeChatDataAnalysis 是独立的前置数据源，需要单独下载安装并保�
 Copy-Item .env.example .env
 ```
 
-至少填写 DeepSeek 的 Key：
+填写所选服务的 Key。默认服务为 DeepSeek，使用 Gemini 时传入 `--provider gemini`。
 
 ```dotenv
 DEEPSEEK_API_KEY=<API_KEY_PLACEHOLDER>
@@ -26,6 +26,12 @@ DEEPSEEK_MODEL=deepseek-v4-flash
 THINKING=false
 THINKING_LEVEL=high
 DEEPSEEK_API_URL=https://api.deepseek.com/chat/completions
+# Google Gemini 原生接口，使用 --provider gemini
+# GEMINI_API_KEY=<API_KEY>
+# GEMINI_MODEL=gemini-helium
+# GEMINI_API_URL=https://generativelanguage.googleapis.com/v1beta
+# 留空跟随模型默认，可选 minimal / low / medium / high / xhigh
+# GEMINI_THINKING_LEVEL=
 # 通用 OpenAI Compatible Provider（按需启用）
 # OPENAI_COMPATIBLE_API_KEY=<API_KEY_PLACEHOLDER>
 # OPENAI_COMPATIBLE_MODEL=<MODEL_NAME>
@@ -45,7 +51,7 @@ GROUP_INSIGHT_OUTPUT_ROOT=<用户选择的独立报告目录>
 .\.venv\Scripts\python.exe -c "import os; import group_insight.settings; print(bool(os.environ.get('DEEPSEEK_API_KEY')))"
 ```
 
-输出 `True` 表示 DeepSeek Key 已进入当前进程环境。
+输出 `True` 表示 DeepSeek Key 已进入当前进程环境。检查 Gemini 时把变量名换成 `GEMINI_API_KEY`。
 
 其中：
 
@@ -59,9 +65,11 @@ GROUP_INSIGHT_OUTPUT_ROOT=<用户选择的独立报告目录>
 - 群聊、时间窗、API Key、发送目标等关键输入缺失时，优先直接修正参数或仓库根目录 `.env`。
 - 主流程固定走 `map -> reduce -> final`，不再暴露 `direct_range` / `topic-first` 这类分支模式。
 - LLM 返回 JSON 自动修复按显式开关理解，默认关闭；需要时显式传 `--allow-json-repair`。
-- DeepSeek 与 OpenAI Compatible 的模型标识均接受用户填写的任意非空值；已知 DeepSeek 名称只是推荐值，不是限制新模型的白名单。
+- 三种服务均可手动填写任意非空模型标识。Gemini 会去掉开头的 `models/`，保留其余大小写。
+- Gemini 使用原生 `generateContent`，默认模型 `gemini-helium`。官方地址和反向代理均可填写基址，缺少版本时补上 `/v1beta`，已有 `/v1` 时保留。密钥由 `x-goog-api-key` 请求头传递。
+- `--gemini-thinking-level` 优先于 `GEMINI_THINKING_LEVEL`。传入 `default` 可覆盖环境变量并跟随模型默认，具体可用档位取决于模型。除 `minimal` 和 `low` 外，结构化阶段的输出预算至少为 65536。思考片段不进入报告，遇到 `MAX_TOKENS` 立即中止，不重试、不修复、不归档。
 - DeepSeek 默认显式传 `max_tokens` 预算，避免 JSON 输出链路在思考模式或异常情况下失控扩张；本次不提高预算。报告正文在清洗、合并和 Schema 载荷构建时保留完整文本；`finish_reason=length` 明确报错且不自动重试或 JSON 修复，避免把不完整输出当成完整报告或重复计费。
-- 通用 OpenAI Compatible Provider 不发送 `thinking` 或 `reasoning_effort`；这些字段和余额接口仅属于 DeepSeek，连接测试则对两种 Provider 都核验实际响应模型。
+- 通用 OpenAI Compatible Provider 不发送 `thinking` 或 `reasoning_effort`；这些字段和余额接口仅属于 DeepSeek，三种服务均核验实际响应模型，Gemini 也接受所选模型名后接连字符和快照后缀。
 - LLM 花费改为按任务前后余额快照对比，不再在每次请求后动态打印 usage 计费估算。
 - 文档只保留当前推荐参数，不再展开旧兼容入口。
 
@@ -186,7 +194,7 @@ Tauri 解析的 Windows 用户数据目录，只保存报告结构、独立每�
 
 MCP Server 与 AI Provider 是两套独立入口：现有 CLI / 桌面生成流程仍调用用户配置的 AI API；
 MCP Server 则向外部 MCP Host 暴露受控 tools，由 Host 内的 AI 完成分析。本软件当前不是 MCP Client，
-MCP Server 也不读取 DeepSeek Key。
+MCP Server 不读取软件内 AI Provider 的 Key。
 
 桌面设置中默认关闭 MCP。用户开启后，Tauri 启动同一安装包内 Python sidecar 的
 `--run-mcp-server` 入口，固定绑定 `127.0.0.1`，默认 endpoint 为
@@ -363,7 +371,7 @@ python -m pip install -U typing-extensions
 - `group_insight/rich_content.py`：富媒体消息解析（appmsg XML、链接卡片、合并聊天、回复、拍一拍、红包等）。
 - `group_insight/chunking.py`：消息分片策略（数量、字符数、时间跨度、话题连续性）与 prompt 载荷构造。
 - `group_insight/stats.py`：本地统计与词云（发言排行、互动榜单、时段分布、词频）。
-- `group_insight/llm.py`：LLM 协议、通用 OpenAI Compatible 客户端、DeepSeek 专属扩展、余额快照和 prompt 构造。
+- `group_insight/llm.py`：LLM 协议、原生 Gemini 客户端、通用 OpenAI Compatible 客户端、DeepSeek 专属扩展、余额快照和 prompt 构造。
 - `group_insight/pipeline.py`：固定 `map/reduce/final` 分析流水线。
 - `group_insight/report_model.py`：最终日报结构修复、去重和 fallback 生成。
 - `group_insight/report_schema.py`：统一 report schema 2.2 与 2.0/2.1 旧报告只读适配。

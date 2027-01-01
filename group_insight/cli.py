@@ -14,11 +14,14 @@ from .common import ensure_dir, normalize_text, slugify, write_json
 from .fetching import fetch_structured_messages, require_resolved_report_member_names
 from .llm import (
     DeepSeekClient,
+    GeminiClient,
     LLMClientProtocol,
     OpenAICompatibleClient,
     format_balance_delta,
     format_balance_snapshot,
-    normalize_chat_completions_url,
+    normalize_gemini_model,
+    normalize_gemini_thinking_level,
+    normalize_provider_api_url,
 )
 from .pipeline import run_final_stage, run_map_stage, run_reduce_stage
 from .progress import ProgressReporter
@@ -40,6 +43,9 @@ from .settings import (
     DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_DEEPSEEK_REASONING_EFFORT,
     DEFAULT_DEEPSEEK_THINKING,
+    DEFAULT_GEMINI_API_URL,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_PROVIDER,
     DEFAULT_HARD_GAP_MINUTES,
     DEFAULT_MAP_MAX_WORKERS,
@@ -97,6 +103,10 @@ def resolve_llm_runtime_config(args: argparse.Namespace) -> tuple[str, str, bool
     """根据 Provider、参数与环境变量解析运行时配置。"""
 
     provider = str(args.provider or DEFAULT_PROVIDER)
+    if provider == "gemini":
+        api_key = (args.api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+        model = normalize_gemini_model(args.model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL)
+        return api_key, model, False, ""
     if provider == "deepseek":
         api_key = (args.api_key or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
         model = (args.model or os.environ.get("DEEPSEEK_MODEL", "") or DEFAULT_DEEPSEEK_MODEL).strip()
@@ -112,6 +122,7 @@ def resolve_llm_runtime_config(args: argparse.Namespace) -> tuple[str, str, bool
                 model = "openai-compatible-dry-run"
             else:
                 raise SystemExit("OpenAI Compatible 模式必须配置 --model 或 OPENAI_COMPATIBLE_MODEL。")
+        return api_key, model, False, ""
     thinking_enabled = (
         bool(args.thinking)
         if args.thinking is not None
@@ -135,6 +146,7 @@ def create_llm_client(
     thinking_enabled: bool,
     reasoning_effort: str,
     provider: str = "deepseek",
+    gemini_thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
 ) -> LLMClientProtocol:
     """按 Provider 创建互不串字段的 LLM 客户端。"""
 
@@ -146,6 +158,14 @@ def create_llm_client(
             allow_json_repair=allow_json_repair,
             thinking_enabled=thinking_enabled,
             reasoning_effort=reasoning_effort,
+        )
+    if provider == "gemini":
+        return GeminiClient(
+            api_key=api_key,
+            model=model,
+            api_url=api_url,
+            allow_json_repair=allow_json_repair,
+            thinking_level=gemini_thinking_level,
         )
     if provider == "openai-compatible":
         return OpenAICompatibleClient(
@@ -185,9 +205,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wechat-local-source-dir", default=WECHAT_DATA_LOCAL_SOURCE_DIR, help="检测到成员昵称异常时用于复读的 WeChatDataAnalysis 本地源码目录。")
     parser.add_argument("--wechat-local-source-port", type=int, default=WECHAT_DATA_LOCAL_SOURCE_PORT, help="临时源码后端的仅本机端口，默认 10393。")
     parser.add_argument("--api-key", default="", help="AI API Key；建议通过对应 Provider 的环境变量传入。")
-    parser.add_argument("--provider", choices=["deepseek", "openai-compatible"], default=DEFAULT_PROVIDER, help="AI 提供方类型。")
+    parser.add_argument("--provider", choices=["deepseek", "gemini", "openai-compatible"], default=DEFAULT_PROVIDER, help="AI 提供方类型。")
     parser.add_argument("--api-url", default="", help="AI Base URL 或 Chat Completions URL。")
     parser.add_argument("--model", default="", help=f"模型名；DeepSeek 默认 {DEFAULT_DEEPSEEK_MODEL}。")
+    parser.add_argument(
+        "--gemini-thinking-level", choices=["default", "minimal", "low", "medium", "high", "xhigh"],
+        default=None, help="Gemini 思考深度，默认读取 GEMINI_THINKING_LEVEL，default 表示跟随模型。",
+    )
     parser.add_argument("--thinking", action=argparse.BooleanOptionalAction, default=None, help="是否启用 DeepSeek 思考模式；默认读取环境变量 THINKING，未设置时关闭。")
     parser.add_argument("--reasoning-effort", choices=["high", "max"], default=None, help=f"DeepSeek 思考强度；默认读取环境变量 THINKING_LEVEL，未设置时为 {DEFAULT_DEEPSEEK_REASONING_EFFORT}。")
     parser.add_argument("--max-workers", type=int, default=DEFAULT_MAP_MAX_WORKERS, help="map 阶段并行请求数；适当提高可加快速度，但也会增加瞬时并发。")
@@ -199,12 +223,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--soft-gap-minutes", type=int, default=DEFAULT_SOFT_GAP_MINUTES, help="主题连续性判断用的软间隔分钟数。")
     parser.add_argument("--topic-sim-threshold", type=float, default=DEFAULT_TOPIC_SIM_THRESHOLD, help="主题相似度阈值，越低越不容易因话题切换而拆 shard。")
     parser.add_argument("--topic-min-chunk-messages", type=int, default=DEFAULT_TOPIC_MIN_CHUNK_MESSAGES, help="至少达到该消息数后才允许按主题连续性进一步切 shard。")
-    parser.add_argument("--allow-json-repair", action="store_true", help="允许 DeepSeek 返回损坏 JSON 时自动发起一次修复请求。默认关闭，避免掩盖模型输出问题。")
+    parser.add_argument("--allow-json-repair", action="store_true", help="允许模型返回损坏 JSON 时自动发起一次修复请求。默认关闭，避免掩盖模型输出问题。")
     parser.add_argument("--output-dir", default="", help="输出目录；不传则自动生成。")
     parser.add_argument("--output-root", default="", help="报告导出根目录；按群聊、导出图和报告数据自动归档。")
     parser.add_argument("--progress-file", default="", help="可选的跨进程进度 JSON 文件路径，供桌面端轮询。")
     parser.add_argument("--result-file", default="", help="可选的结构化生成结果 JSON 文件路径，供桌面端读取。")
-    parser.add_argument("--dry-run", action="store_true", help="不调用 DeepSeek，只验证导出、切片、reduce 和 HTML 渲染。")
+    parser.add_argument("--dry-run", action="store_true", help="不调用 AI，只验证导出、切片、reduce 和 HTML 渲染。")
     parser.add_argument("--no-image", action="store_true", help="跳过浏览器渲染 PNG 导出。")
     parser.add_argument("--image-width", type=int, default=DEFAULT_REPORT_IMAGE_WIDTH, help="导出 PNG 时的浏览器视口宽度。")
     parser.add_argument("--image-dpi", type=int, default=DEFAULT_REPORT_IMAGE_DPI, help="写入 PNG 的打印分辨率元数据，默认 300 DPI。")
@@ -248,22 +272,25 @@ def main() -> None:
     if not normalize_text(args.end):
         raise SystemExit("未提供结束时间。请传 --end 或编辑脚本顶部 DEFAULT_ANALYZE_END。")
     provider = args.provider
-    api_key, model, thinking_enabled, reasoning_effort = resolve_llm_runtime_config(args)
-    if not args.dry_run and not api_key:
-        raise SystemExit("未提供 AI API Key。请配置当前 Provider 的本机环境变量。")
-    api_url = (
-        args.api_url
-        or (
-            os.environ.get("DEEPSEEK_API_URL", DEFAULT_API_URL)
-            if provider == "deepseek"
-            else os.environ.get("OPENAI_COMPATIBLE_API_URL", "")
-        )
-    )
-    if not args.dry_run:
-        try:
-            api_url = normalize_chat_completions_url(api_url, provider)
-        except ValueError as exc:
-            raise SystemExit(str(exc)) from exc
+    gemini_thinking_level = DEFAULT_GEMINI_THINKING_LEVEL
+    try:
+        api_key, model, thinking_enabled, reasoning_effort = resolve_llm_runtime_config(args)
+        if not args.dry_run and not api_key:
+            raise SystemExit("未提供 AI API Key。请配置当前 Provider 的本机环境变量。")
+        if provider == "gemini":
+            gemini_thinking_level = normalize_gemini_thinking_level(
+                args.gemini_thinking_level if args.gemini_thinking_level is not None
+                else os.environ.get("GEMINI_THINKING_LEVEL")
+            )
+            api_url = args.api_url or os.environ.get("GEMINI_API_URL") or DEFAULT_GEMINI_API_URL
+        elif provider == "deepseek":
+            api_url = args.api_url or os.environ.get("DEEPSEEK_API_URL", DEFAULT_API_URL)
+        else:
+            api_url = args.api_url or os.environ.get("OPENAI_COMPATIBLE_API_URL", "")
+        if not args.dry_run:
+            api_url = normalize_provider_api_url(api_url, provider)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     progress.update("fetching", 7, "正在从 WeChatDataAnalysis 读取群聊消息…")
     ctx, messages = fetch_structured_messages(
@@ -343,7 +370,9 @@ def main() -> None:
             """构造本次运行的缓存签名。"""
 
             return {
+                "llm_provider": provider,
                 "llm_model": model,
+                **({"llm_gemini_thinking_level": gemini_thinking_level} if provider == "gemini" else {}),
                 "dry_run": bool(args.dry_run),
                 "llm_thinking_enabled": thinking_enabled,
                 "llm_reasoning_effort": reasoning_effort,
@@ -387,6 +416,7 @@ def main() -> None:
             thinking_enabled=thinking_enabled,
             reasoning_effort=reasoning_effort,
             provider=provider,
+            gemini_thinking_level=gemini_thinking_level,
         )
         balance_before = None if args.dry_run else capture_balance_snapshot(client, "before")
 
@@ -394,12 +424,17 @@ def main() -> None:
         if client is not None:
             reduce_call_count = estimate_reduce_call_count(len(chunks), max(2, args.reduce_fan_in))
             map_call_count = len(chunks)
-            effort_label = f"effort={getattr(client, 'reasoning_effort', '')} " if getattr(client, "thinking_enabled", False) else ""
+            thinking_label = ""
+            if provider == "gemini":
+                thinking_label = f"thinking_level={gemini_thinking_level or 'default'} "
+            elif provider == "deepseek":
+                thinking_label = f"thinking={'enabled' if thinking_enabled else 'disabled'} "
+                if thinking_enabled:
+                    thinking_label += f"effort={reasoning_effort} "
             print(
                 "[LLMPlan] "
                 f"provider={client.provider}/{client.model} "
-                f"thinking={'enabled' if getattr(client, 'thinking_enabled', False) else 'disabled'} "
-                f"{effort_label}"
+                f"{thinking_label}"
                 f"mode={chunk_plan.get('mode')} "
                 f"map_calls={map_call_count} reduce_calls={reduce_call_count} final_calls=1 "
                 f"estimated_tokens={chunk_plan.get('estimated_tokens', 0)} "

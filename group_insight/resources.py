@@ -77,19 +77,56 @@ def is_probable_redpacket_url(value: str) -> bool:
     return False
 
 
+REPLY_MARKER = "↳ 回复："
+RECALLED_NOTICE_RE = re.compile(r"撤回了一条消息$")
+
+
+def _own_message_text(value: str) -> str:
+    """只保留当前发言人自己的正文，剥离引用回复后的他人原文或 XML。"""
+
+    text = str(value or "")
+    if REPLY_MARKER in text:
+        text = text.split(REPLY_MARKER, 1)[0]
+    return text.strip()
+
+
+def _clean_context_snippet(value: str, *, max_len: int = 90) -> str:
+    text = URL_RE.sub("", normalize_text(_own_message_text(value), max_len=max_len)).strip(" —-；;，,")
+    if not text:
+        return ""
+    if (text.startswith("[") and text.endswith("]")) or RECALLED_NOTICE_RE.search(text):
+        return ""
+    return text
+
+
 def _context_summary(messages: list[StructuredMessage], index: int) -> str:
-    """生成短上下文摘要，不持久化完整消息窗口。"""
+    """仅从同发言人相近发言提取短上下文摘要，避免把他人无关聊天误挂到当前资源。"""
 
     current = messages[index]
+    current_sender_id = (current.sender_username or "").strip()
+    current_sender = (current.sender or "").strip()
     snippets: list[str] = []
+
+    own_text = _clean_context_snippet(current.text)
+    if own_text and not own_text.startswith(("[链接]", "[文件]", "[小程序]")):
+        snippets.append(own_text)
+
     for nearby_index in range(max(0, index - 2), min(len(messages), index + 3)):
         if nearby_index == index:
             continue
         nearby = messages[nearby_index]
-        if abs(nearby.timestamp - current.timestamp) > 15 * 60:
+        if abs(nearby.timestamp - current.timestamp) > 3 * 60:
             continue
-        text = URL_RE.sub("", normalize_text(nearby.text, max_len=90)).strip(" —-；;，,")
-        if not text or text.startswith("[") and text.endswith("]"):
+        nearby_sender_id = (nearby.sender_username or "").strip()
+        nearby_sender = (nearby.sender or "").strip()
+        same_sender = (
+            bool(current_sender_id and nearby_sender_id and current_sender_id == nearby_sender_id)
+            or (not current_sender_id and bool(current_sender and current_sender == nearby_sender))
+        )
+        if not same_sender:
+            continue
+        text = _clean_context_snippet(nearby.text)
+        if not text or text.startswith(("[链接]", "[文件]", "[小程序]")) or text in snippets:
             continue
         snippets.append(text)
         if len(snippets) >= 2:
@@ -135,13 +172,13 @@ def extract_resources(messages: list[StructuredMessage]) -> list[dict[str, Any]]
                         "file_extension": normalize_text(metadata.get("file_extension", "") or metadata.get("file_ext", ""), max_len=24),
                         "file_size": int(metadata.get("file_size") or 0),
                         "source": normalize_text(metadata.get("source", ""), max_len=80),
-                        "context_summary": context or normalize_text(metadata.get("summary", ""), max_len=180),
+                        "context_summary": normalize_text(metadata.get("summary", ""), max_len=180) or context,
                         **classify_resource_platform(url, kind),
                     }
                 )
 
         rich_url = _clean_url(str(metadata.get("url") or ""))
-        for raw_url in URL_RE.findall(message.text or ""):
+        for raw_url in URL_RE.findall(_own_message_text(message.text or "")):
             url = _clean_url(raw_url)
             if not url or url == rich_url or is_probable_redpacket_url(url):
                 continue

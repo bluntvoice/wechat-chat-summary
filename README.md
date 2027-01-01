@@ -73,9 +73,10 @@ AI 总结
 当前支持以下 AI Provider：
 
 - DeepSeek；
+- Google Gemini（原生 `generateContent` 接口）；
 - OpenAI Compatible。
 
-模型标识、API URL 和 API Key 均可按服务商当前信息手动填写；模型列表在已有输入时仍可展开，连接测试成功的模型会按 Provider 保存在本机供后续直接选择。DeepSeek 的当前模型建议仅用于辅助输入，不会限制后续新模型。
+模型标识、API URL 和 API Key 均可按服务商当前信息手动填写；模型列表在已有输入时仍可展开，连接测试成功的模型会按 Provider 保存在本机供后续直接选择。DeepSeek 和 Gemini 的内置模型仅供参考，可直接填写新模型。
 
 AI 分析会整理总体情况、主要讨论话题、讨论脉络、重要结论、开放问题、风险、引用、链接和文件，以及 AI 综合观察。玩笑、调侃、反话和低可信内容会经过严肃性与可信度过滤；“讨论弱点 / 不足 / 短板”类负面复盘标题不会进入报告。
 
@@ -325,7 +326,11 @@ PNG 适合手机纵向阅读与分享；HTML 适合在电脑上查看完整报�
 
 ### AI API
 
-软件自身的“生成总结”调用用户配置的 DeepSeek 或 OpenAI Compatible API。模型标识可直接填写任意非空的服务商当前值，已有文字时仍能展开模型列表；API 连接测试会核验实际响应模型，并把测试成功的模型按 Provider 保存在本机供后续选择。DeepSeek V4 Flash / Pro 只是输入建议。DeepSeek 支持其专属的 Thinking、Reasoning Effort 和余额查询；通用 OpenAI Compatible 请求不会自动携带 DeepSeek 专属字段。
+在“设置”中选择 AI 服务，填写该服务的 API Key 和模型，点击连接测试后保存。测试成功的模型会按服务分别记忆，输入框已有内容时仍可展开列表或手动输入新模型。
+
+- **Google Gemini** 使用原生接口。默认模型为 `gemini-helium`，请按账号实际可用的模型调整。API Base URL 可填官方地址或反向代理基址，支持 `/v1beta` 和 `/v1`。密钥只填在 API Key 输入框中。思考深度默认跟随模型，具体可用档位因模型而异。
+- **DeepSeek** 支持 Thinking、Reasoning Effort 和余额查询。
+- **OpenAI Compatible** 使用 Chat Completions 接口，省略前两种服务的专属思考参数。
 
 ### MCP Server
 
@@ -358,6 +363,13 @@ MCP 分析链路与软件自身的 AI API 生成链路彼此独立。当前软�
 DEEPSEEK_API_KEY=<API_KEY>
 DEEPSEEK_MODEL=deepseek-v4-flash
 DEEPSEEK_API_URL=https://api.deepseek.com/chat/completions
+
+# Google Gemini 原生接口，使用 --provider gemini
+# GEMINI_API_KEY=<API_KEY>
+# GEMINI_MODEL=gemini-helium
+# GEMINI_API_URL=https://generativelanguage.googleapis.com/v1beta
+# 留空跟随模型默认，可选 minimal / low / medium / high / xhigh
+# GEMINI_THINKING_LEVEL=
 
 # 使用 OpenAI Compatible 时按实际服务填写：
 # OPENAI_COMPATIBLE_API_KEY=<API_KEY>

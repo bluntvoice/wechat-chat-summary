@@ -2,10 +2,11 @@ export type Settings = {
   wechat_api_url: string;
   wechat_local_source_dir: string;
   wechat_local_source_port: number;
-  provider: "deepseek" | "openai-compatible";
+  provider: "deepseek" | "gemini" | "openai-compatible";
   api_url: string;
   model: string;
-  remembered_models: Record<"deepseek" | "openai-compatible", string[]>;
+  remembered_models: Record<"deepseek" | "gemini" | "openai-compatible", string[]>;
+  gemini_thinking_level: "" | "minimal" | "low" | "medium" | "high" | "xhigh";
   thinking: boolean;
   reasoning_effort: "high" | "max";
   export_root: string;
@@ -31,6 +32,7 @@ export type Settings = {
   summarized_chat_ids?: string[];
   api_key_configured?: boolean;
   deepseek_api_key_configured?: boolean;
+  gemini_api_key_configured?: boolean;
   openai_compatible_api_key_configured?: boolean;
 };
 
@@ -264,6 +266,12 @@ export type RedactionTarget = {
 
 export type TextRedaction = { target_id: string; start: number; end: number; text: string };
 
+export const PROVIDER_LABELS: Record<Settings["provider"], string> = {
+  deepseek: "DeepSeek",
+  gemini: "Google Gemini",
+  "openai-compatible": "OpenAI Compatible",
+};
+
 export const INITIAL_SETTINGS: Settings = {
   wechat_api_url: "http://127.0.0.1:10392",
   wechat_local_source_dir: "",
@@ -271,7 +279,8 @@ export const INITIAL_SETTINGS: Settings = {
   provider: "deepseek",
   api_url: "https://api.deepseek.com/chat/completions",
   model: "deepseek-v4-flash",
-  remembered_models: { deepseek: [], "openai-compatible": [] },
+  remembered_models: { deepseek: [], gemini: [], "openai-compatible": [] },
+  gemini_thinking_level: "",
   thinking: false,
   reasoning_effort: "high",
   export_root: "",

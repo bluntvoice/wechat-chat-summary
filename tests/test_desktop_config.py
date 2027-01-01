@@ -75,6 +75,42 @@ class DesktopConfigTests(unittest.TestCase):
             self.assertNotIn("deepseek-private", public_config)
             self.assertNotIn("generic-private", public_config)
 
+    def test_gemini_switch_preserves_three_separate_keys_and_model_history(self):
+        with TemporaryDirectory() as temp_dir, patch.dict(
+            os.environ, {"WECHAT_CHAT_SUMMARY_DATA_DIR": temp_dir}
+        ):
+            save_desktop_settings({"api_key": "deep-private", "thinking": True})
+            switched = save_desktop_settings({"provider": "gemini"})
+            self.assertEqual(switched["model"], "gemini-helium")
+            self.assertEqual(switched["api_url"], "https://generativelanguage.googleapis.com/v1beta")
+            self.assertFalse(switched["api_key_configured"])
+            self.assertFalse(switched["thinking"])
+            saved = save_desktop_settings({
+                "model": " models/Next-Model ", "api_url": "https://proxy.example/gemini/models",
+                "api_key": "gem-private", "gemini_thinking_level": " XHigh ",
+            })
+            self.assertEqual(saved["model"], "Next-Model")
+            self.assertEqual(saved["api_url"], "https://proxy.example/gemini/v1beta")
+            self.assertEqual(saved["gemini_thinking_level"], "xhigh")
+            self.assertTrue(saved["gemini_api_key_configured"])
+            self.assertNotIn("api_key", saved)
+            with self.assertRaisesRegex(ValueError, "思考深度"):
+                save_desktop_settings({"gemini_thinking_level": "max"})
+            remember_desktop_model("gemini", "models/Next-Model")
+            remember_desktop_model("gemini", "Next-Model")
+            generic = save_desktop_settings({
+                "provider": "openai-compatible", "api_url": "https://other.example",
+                "model": "other", "api_key": "generic-private",
+            })
+            self.assertEqual(generic["gemini_thinking_level"], "")
+            self.assertEqual(generic["remembered_models"], {
+                "deepseek": [], "gemini": ["Next-Model"], "openai-compatible": [],
+            })
+            self.assertEqual(load_desktop_api_key("deepseek"), "deep-private")
+            self.assertEqual(load_desktop_api_key("gemini"), "gem-private")
+            self.assertEqual(load_desktop_api_key("openai-compatible"), "generic-private")
+            self.assertNotIn("-private", Path(temp_dir, "config.json").read_text(encoding="utf-8"))
+
     def test_legacy_single_key_follows_the_previously_saved_provider(self):
         with TemporaryDirectory() as temp_dir, patch.dict(
             os.environ, {"WECHAT_CHAT_SUMMARY_DATA_DIR": temp_dir}
@@ -89,6 +125,11 @@ class DesktopConfigTests(unittest.TestCase):
             self.assertTrue(loaded["openai_compatible_api_key_configured"])
             self.assertFalse(loaded["deepseek_api_key_configured"])
             self.assertEqual(load_desktop_api_key("openai-compatible"), "legacy-generic")
+            self.assertEqual(load_desktop_api_key("gemini"), "")
+            self.assertEqual(load_desktop_api_key("deepseek"), "")
+            save_desktop_settings({"provider": "gemini", "api_key": "gem-private"})
+            self.assertEqual(load_desktop_api_key("openai-compatible"), "legacy-generic")
+            self.assertEqual(load_desktop_api_key("gemini"), "gem-private")
 
     def test_api_key_rejects_multiline_secret_injection(self):
         with TemporaryDirectory() as temp_dir, patch.dict(

@@ -303,6 +303,7 @@ function ResourcePreview({
   const resource = value as Record<string, unknown>;
   const type = String(resource.type || "").toLowerCase() === "file" ? "file" : "link";
   const topic = String(resource.topic || "").trim();
+  const title = String(resource.title || resource.file_name || "").trim();
   const context = String(resource.context_summary || "").trim();
   const senderId = String(resource.sender_id || "").trim();
   const sender = senderId && memberNames[senderId]
@@ -310,6 +311,8 @@ function ResourcePreview({
     : String(resource.sender || "").trim();
   const sentAt = String(resource.sent_at || "").trim().slice(0, 16);
   const url = String(resource.url || "").trim();
+  const domain = url ? resourceDomain(url) : "";
+  const showTitle = Boolean(title && title !== url && title !== domain);
   const platform = resourcePlatform(url, type);
   const showTopic = topic && topic !== "其他 / 未归类" && topic !== "其他/未归类";
   const selectable = Boolean(editMode && target && onToggle && (editMode === "delete" || !target.redacted));
@@ -332,9 +335,10 @@ function ResourcePreview({
     }}
   >
     <div className="history-resource-tags"><span className={`platform-${platform.key}`}>{platform.label}</span>{showTopic && <small>{topic}</small>}{selectable && <em className="history-resource-edit-state">{selected ? "已选择" : editMode === "delete" ? "选择删除" : "选择屏蔽"}</em>}</div>
+    {showTitle && <strong className="history-resource-title"><MemberText value={title} memberNames={memberNames} /></strong>}
     {context && <p><MemberText value={context} memberNames={memberNames} /></p>}
     {(sender || sentAt) && <div className="history-resource-meta">{sender && <MemberText value={sender} memberNames={memberNames} />}{sender && sentAt ? " · " : ""}{sentAt}</div>}
-    {url && <div className="history-resource-domain" title={url}>{resourceDomain(url)}</div>}
+    {url && <div className="history-resource-domain" title={url}>{domain}</div>}
   </div>;
 }
 

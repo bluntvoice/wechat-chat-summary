@@ -50,6 +50,9 @@ DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-flash"
 DEFAULT_DEEPSEEK_THINKING = False
 # 思考模式开启时默认推理强度。
 DEFAULT_DEEPSEEK_REASONING_EFFORT = "high"
+DEFAULT_GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_GEMINI_MODEL = "gemini-helium"
+DEFAULT_GEMINI_THINKING_LEVEL = ""
 # 默认要分析的群聊名称或 chatroom id；留空时必须通过 --chat 传入。
 DEFAULT_ANALYZE_CHAT = ""
 # 默认自动时间窗。True 时自动分析“昨日 DEFAULT_AUTO_TIME_CUTOFF 到今日 DEFAULT_AUTO_TIME_CUTOFF”。

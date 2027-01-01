@@ -18,6 +18,7 @@ import { generationTaskPresentation } from "../services/generationTasks";
 import { DATA_SOURCE_UNAVAILABLE_MESSAGE } from "../services/wechatDataSource";
 import {
   INITIAL_SETTINGS,
+  PROVIDER_LABELS,
   type Chat,
   type GenerationResult,
   type RedactionTarget,
@@ -406,7 +407,7 @@ function GeneratePage({
         </section>
         <section className="panel ai-panel">
           <div className="panel-heading"><div><span className="step-tag">3</span><h2>AI 分析</h2></div><button className="button secondary" onClick={onOpenSettings}>打开设置</button></div>
-          <div className="mode-summary"><div><span>AI 服务</span><strong>{settings.provider === "deepseek" ? "DeepSeek" : "OpenAI Compatible"}</strong></div><div><span>模型</span><strong>{settings.model || "尚未配置"}</strong></div></div>
+          <div className="mode-summary"><div><span>AI 服务</span><strong>{PROVIDER_LABELS[settings.provider]}</strong></div><div><span>模型</span><strong>{settings.model || "尚未配置"}</strong></div></div>
           <p className="privacy-copy">软件生成总结时直接调用已配置的 AI API；MCP Server 是独立的外部调用入口。</p>
         </section>
         <section className="panel output-panel">

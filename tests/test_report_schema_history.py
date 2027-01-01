@@ -106,6 +106,79 @@ class ReportSchemaHistoryTests(unittest.TestCase):
         resources = extract_resources(messages)
         self.assertEqual([item["url"] for item in resources], ["https://example.com/report"])
 
+    def test_extract_resources_ignores_quoted_reply_urls_and_other_members_context(self):
+        messages = [
+            StructuredMessage(
+                id="m1", local_id=1, timestamp=1756602000, time="2026-08-31 09:00:00",
+                sender_username="wxid_other", sender="群友甲", text="昨天去普宁旅游真不错",
+                msg_type="文本", chat_id="room", chat_name="测试群", table_name="test", metadata={},
+            ),
+            StructuredMessage(
+                id="m2", local_id=2, timestamp=1756602030, time="2026-08-31 09:00:30",
+                sender_username="wxid_sharer", sender="群友乙",
+                text="[链接] 出口管制法案；摘要：法案将规范芯片供应",
+                msg_type="链接", chat_id="room", chat_name="测试群", table_name="test",
+                metadata={
+                    "rich_kind": "link_card",
+                    "title": "出口管制法案",
+                    "summary": "法案将规范芯片供应",
+                    "url": "https://mp.weixin.qq.com/s/export-control",
+                },
+            ),
+            StructuredMessage(
+                id="m3", local_id=3, timestamp=1756602060, time="2026-08-31 09:01:00",
+                sender_username="wxid_replier", sender="群友丙",
+                text="好酷炫\n↳ 回复：<msg><appmsg><url>https://www.xiaohongshu.com/item/1</url></appmsg></msg>",
+                msg_type="文本", chat_id="room", chat_name="测试群", table_name="test",
+                metadata={"interaction_kind": "reply"},
+            ),
+            StructuredMessage(
+                id="m4", local_id=4, timestamp=1756602090, time="2026-08-31 09:01:30",
+                sender_username="wxid_replier", sender="群友丙",
+                text="推荐看 https://github.com/bluntvoice/In-Line\n↳ 回复：https://example.com/quoted",
+                msg_type="文本", chat_id="room", chat_name="测试群", table_name="test",
+                metadata={"interaction_kind": "reply"},
+            ),
+        ]
+        resources = extract_resources(messages)
+        self.assertEqual(
+            [(item["sender_id"], item["url"]) for item in resources],
+            [
+                ("wxid_sharer", "https://mp.weixin.qq.com/s/export-control"),
+                ("wxid_replier", "https://github.com/bluntvoice/In-Line"),
+            ],
+        )
+        self.assertEqual(resources[0]["context_summary"], "法案将规范芯片供应")
+        self.assertNotIn("普宁", resources[0]["context_summary"])
+
+    def test_resource_item_css_keeps_sender_inline_with_timestamp(self):
+        document = build_report_document(
+            ctx={"username": "room@chatroom", "display_name": "测试群"},
+            start_time="2026-08-31 00:00:00", end_time="2026-08-31 23:59:59", version=1,
+            stats={"member_aliases": [{"sender_id": "wxid_a", "sender_name": "群友甲"}]},
+            report={"one_line_summary": "摘要", "theme_cards": [], "sections": []},
+            resources={
+                "count": 1,
+                "groups": [{
+                    "topic_id": "other",
+                    "topic": "其他 / 未归类",
+                    "summary": "",
+                    "items": [{
+                        "id": "res_1", "type": "link", "title": "测试文章",
+                        "url": "https://example.com/a", "sender_id": "wxid_a",
+                        "sender": "群友甲", "sent_at": "2026-08-31 09:05",
+                        "context_summary": "文章摘要",
+                    }],
+                }],
+            },
+            exports={"json": "a", "html": "b", "png": "c"}, provider="gemini", model="gemini-helium",
+            dry_run=False, chunk_count=1, chunk_plan={},
+        )
+        html = render_html_report(document)
+        self.assertIn(".resource-item>div>strong{font-size:13px;display:block}", html)
+        self.assertIn(".resource-item .topic-member{display:inline;font-size:inherit}", html)
+        self.assertNotIn(".resource-item strong{font-size:13px;display:block}", html)
+
     @patch("group_insight.stats.jieba", None)
     def test_word_cloud_deduplicates_long_phrases_and_fragments(self):
         messages = [message(f"m{index}", "祝雯律案源滚滚") for index in range(12)]

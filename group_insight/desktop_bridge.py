@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .desktop_config import (
+    PROVIDER_KEY_NAMES,
     ensure_desktop_data_dir,
+    provider_switch_defaults,
     load_desktop_api_key,
     load_desktop_settings,
     remember_desktop_model,
@@ -26,7 +28,14 @@ from .fetching import fetch_structured_messages
 from .heatmap import build_heatmap_data, ensure_chat_daily_stats
 from .history_store import HistoryStore
 from .progress import read_progress
-from .llm import DeepSeekClient, OpenAICompatibleClient, normalize_chat_completions_url
+from .llm import (
+    DeepSeekClient,
+    GeminiClient,
+    OpenAICompatibleClient,
+    normalize_chat_completions_url,  # 兼容旧桥接导入
+    normalize_gemini_thinking_level,
+    normalize_provider_api_url,
+)
 from .redaction import delete_report_content, list_redaction_targets, redact_report_document
 from .rendering import render_html_report
 from .report_paths import allocate_report_paths, build_report_date_label
@@ -106,7 +115,7 @@ def _test_ai(settings: dict[str, Any]) -> dict[str, Any]:
     if not api_key:
         raise ValueError("请先填写 AI API Key。")
     provider = str(settings.get("provider") or "deepseek")
-    api_url = normalize_chat_completions_url(str(settings.get("api_url") or ""), provider)
+    api_url = normalize_provider_api_url(str(settings.get("api_url") or ""), provider)
     common = {
         "api_key": api_key,
         "model": str(settings.get("model") or "").strip(),
@@ -114,26 +123,34 @@ def _test_ai(settings: dict[str, Any]) -> dict[str, Any]:
         "timeout": 45,
         "max_retries": 1,
     }
-    client = (
-        DeepSeekClient(
+    if provider == "deepseek":
+        client = DeepSeekClient(
             **common,
             thinking_enabled=bool(settings.get("thinking", False)),
             reasoning_effort=str(settings.get("reasoning_effort") or "high"),
         )
-        if provider == "deepseek"
-        else OpenAICompatibleClient(**common)
-    )
+    elif provider == "gemini":
+        client = GeminiClient(**common, thinking_level=settings.get("gemini_thinking_level", ""))
+    elif provider == "openai-compatible":
+        client = OpenAICompatibleClient(**common)
+    else:
+        raise ValueError("不支持的 AI Provider。")
     result = client.chat_json(
         "你是连接测试助手，只输出 JSON。",
         '只返回 {"ok": true}。',
-        max_tokens=32,
+        max_tokens=1024 if provider == "gemini" else 32,
         temperature=0,
     )
     response_model = str(getattr(client, "last_response_model", "") or "").strip()
-    model_verified = bool(response_model) and response_model.casefold() == client.model.casefold()
+    model_verified = bool(response_model) and (
+        response_model.casefold() == client.model.casefold()
+        or (provider == "gemini" and response_model.casefold().startswith(f"{client.model.casefold()}-"))
+    )
+    if provider == "gemini" and not response_model:
+        raise RuntimeError("Gemini 未返回 modelVersion，无法核验实际响应模型。")
     if response_model and not model_verified:
         raise RuntimeError(
-            f"API 实际响应模型为 {response_model}，与已选择的 {client.model} 不一致。"
+            f"API 实际响应模型为 {response_model}，与已选择的 {client.model} 不一致。".replace(api_key, "[REDACTED]")
         )
     return {
         "connected": True,
@@ -163,7 +180,9 @@ def _generate(settings: dict[str, Any], payload: dict[str, Any]) -> dict[str, An
     api_key = str(settings.get("api_key") or "").strip()
     if not api_key:
         raise ValueError("未配置 AI API Key。")
-    api_url = normalize_chat_completions_url(str(settings.get("api_url") or ""), provider)
+    if provider not in PROVIDER_KEY_NAMES:
+        raise ValueError("不支持的 AI Provider。")
+    api_url = normalize_provider_api_url(str(settings.get("api_url") or ""), provider)
     export_root = Path(str(payload.get("export_root") or settings.get("export_root"))).expanduser()
     export_root.mkdir(parents=True, exist_ok=True)
     job_id = re.sub(r"[^A-Za-z0-9_-]", "", str(payload.get("job_id") or "current"))[:80] or "current"
@@ -216,15 +235,19 @@ def _generate(settings: dict[str, Any], payload: dict[str, Any]) -> dict[str, An
             command.extend(["--reasoning-effort", str(settings.get("reasoning_effort") or "high")])
 
     environment = os.environ.copy()
+    for name in (*PROVIDER_KEY_NAMES.values(), "AI_API_KEY"):
+        environment.pop(name, None)
+    if provider == "gemini":
+        level = normalize_gemini_thinking_level(settings.get("gemini_thinking_level"))
+        # 桌面端选择跟随模型时也要覆盖外部环境与 CLI .env 的配置。
+        environment["GEMINI_THINKING_LEVEL"] = level or "default"
+        if level:
+            command.extend(["--gemini-thinking-level", level])
     environment.update(
         {
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
-            (
-                "DEEPSEEK_API_KEY"
-                if provider == "deepseek"
-                else "OPENAI_COMPATIBLE_API_KEY"
-            ): api_key,
+            PROVIDER_KEY_NAMES[provider]: api_key,
             "GROUP_INSIGHT_NO_VENV_REDIRECT": "1",
             "GROUP_INSIGHT_GENERATION_SOURCE": generation_source,
             "GROUP_INSIGHT_REGENERATED_FROM": str(payload.get("regenerated_from_report_id") or ""),
@@ -802,6 +825,7 @@ def handle(command: str, payload: dict[str, Any]) -> dict[str, Any]:
     settings = load_desktop_settings(include_secret=False)
     overrides = payload.get("settings", {})
     if isinstance(overrides, dict):
+        settings.update(provider_switch_defaults(settings, overrides))
         settings.update(overrides)
     provider = str(settings.get("provider") or "deepseek")
     settings["api_key"] = (

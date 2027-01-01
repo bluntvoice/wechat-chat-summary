@@ -13,11 +13,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .llm import normalize_chat_completions_url, normalize_deepseek_model
+from .llm import (
+    normalize_deepseek_model,
+    normalize_gemini_model,
+    normalize_gemini_thinking_level,
+    normalize_provider_api_url,
+)
 from .settings import (
     DEFAULT_API_URL,
     DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_DEEPSEEK_REASONING_EFFORT,
+    DEFAULT_GEMINI_API_URL,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_OUTPUT_ROOT,
     WECHAT_DATA_API_URL,
     WECHAT_DATA_LOCAL_SOURCE_DIR,
@@ -35,7 +43,24 @@ MCP_DEFAULT_PORT = 8765
 SCHEDULE_CONFIG_VERSION = 2
 SCHEDULE_TIME_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 SCHEDULE_STATUSES = {"", "pending", "running", "success", "failed"}
-AI_PROVIDERS = ("deepseek", "openai-compatible")
+AI_PROVIDERS = ("deepseek", "gemini", "openai-compatible")
+PROVIDER_KEY_NAMES = {
+    "deepseek": "DEEPSEEK_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
+}
+
+
+def provider_switch_defaults(current: dict[str, Any], values: dict[str, Any]) -> dict[str, str]:
+    """切换时禁止把上一服务的地址与模型作为新服务的缺省值。"""
+    provider = str(values.get("provider", current["provider"])).strip().lower()
+    if provider == current["provider"]:
+        return {}
+    if provider == "gemini":
+        return {"api_url": DEFAULT_GEMINI_API_URL, "model": DEFAULT_GEMINI_MODEL}
+    if provider == "deepseek":
+        return {"api_url": DEFAULT_API_URL, "model": DEFAULT_DEEPSEEK_MODEL}
+    return {"api_url": "", "model": ""}
 
 
 def normalize_desktop_model(provider: str, model: str) -> str:
@@ -43,6 +68,8 @@ def normalize_desktop_model(provider: str, model: str) -> str:
 
     normalized_provider = (provider or "deepseek").strip().lower()
     normalized_model = (model or "").strip()
+    if normalized_provider == "gemini":
+        return normalize_gemini_model(normalized_model)
     if normalized_provider != "deepseek":
         if not normalized_model:
             raise ValueError("模型名称不能为空。")
@@ -193,6 +220,7 @@ def default_settings() -> dict[str, Any]:
         "model": DEFAULT_DEEPSEEK_MODEL,
         "remembered_models": {provider: [] for provider in AI_PROVIDERS},
         "thinking": False,
+        "gemini_thinking_level": DEFAULT_GEMINI_THINKING_LEVEL,
         "reasoning_effort": DEFAULT_DEEPSEEK_REASONING_EFFORT,
         "export_root": str(DEFAULT_OUTPUT_ROOT or ""),
         "image_dpi": 300,
@@ -313,8 +341,8 @@ def _migrate_legacy_schedule(
     return True
 
 
-def _load_secrets(legacy_provider: str = "deepseek") -> dict[str, str]:
-    result = {"deepseek": "", "openai-compatible": ""}
+def _load_secrets(legacy_provider: str | None = None) -> dict[str, str]:
+    result = {provider: "" for provider in AI_PROVIDERS}
     path = _secret_path()
     if not path.exists():
         return result
@@ -323,13 +351,16 @@ def _load_secrets(legacy_provider: str = "deepseek") -> dict[str, str]:
         if "=" not in raw_line:
             continue
         key, value = raw_line.split("=", 1)
-        if key == "DEEPSEEK_API_KEY":
-            result["deepseek"] = value
-        elif key == "OPENAI_COMPATIBLE_API_KEY":
-            result["openai-compatible"] = value
-        elif key == "AI_API_KEY":
+        if key == "AI_API_KEY":
             legacy = value
+        for provider, name in PROVIDER_KEY_NAMES.items():
+            if key == name:
+                result[provider] = value
     if legacy and not any(result.values()):
+        if legacy_provider is None:
+            config = _config_path()
+            saved = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+            legacy_provider = str(saved.get("provider") or "deepseek").strip().lower()
         target = legacy_provider if legacy_provider in result else "deepseek"
         result[target] = legacy
     return result
@@ -338,13 +369,7 @@ def _load_secrets(legacy_provider: str = "deepseek") -> dict[str, str]:
 def _write_secrets(secrets: dict[str, str]) -> None:
     temporary = _secret_path().with_suffix(".env.tmp")
     temporary.write_text(
-        "\n".join(
-            (
-                f"DEEPSEEK_API_KEY={secrets.get('deepseek', '')}",
-                f"OPENAI_COMPATIBLE_API_KEY={secrets.get('openai-compatible', '')}",
-                "",
-            )
-        ),
+        "".join(f"{name}={secrets.get(provider, '')}\n" for provider, name in PROVIDER_KEY_NAMES.items()),
         encoding="utf-8",
     )
     temporary.replace(_secret_path())
@@ -354,9 +379,9 @@ def load_desktop_api_key(provider: str) -> str:
     """只供本机受信任进程读取指定 Provider 的私有 Key。"""
 
     normalized = (provider or "").strip().lower()
-    if normalized not in {"deepseek", "openai-compatible"}:
+    if normalized not in AI_PROVIDERS:
         return ""
-    return _load_secrets(normalized).get(normalized, "")
+    return _load_secrets().get(normalized, "")
 
 
 def load_desktop_settings(*, include_secret: bool = False) -> dict[str, Any]:
@@ -384,6 +409,7 @@ def load_desktop_settings(*, include_secret: bool = False) -> dict[str, Any]:
     secret = secrets.get(provider, "")
     settings["api_key_configured"] = bool(secret)
     settings["deepseek_api_key_configured"] = bool(secrets["deepseek"])
+    settings["gemini_api_key_configured"] = bool(secrets["gemini"])
     settings["openai_compatible_api_key_configured"] = bool(secrets["openai-compatible"])
     settings["mcp_host"] = MCP_DEFAULT_HOST
     settings["mcp_endpoint"] = f"http://{MCP_DEFAULT_HOST}:{int(settings.get('mcp_port') or MCP_DEFAULT_PORT)}/mcp"
@@ -395,6 +421,7 @@ def load_desktop_settings(*, include_secret: bool = False) -> dict[str, Any]:
 def save_desktop_settings(values: dict[str, Any]) -> dict[str, Any]:
     current = load_desktop_settings(include_secret=False)
     secrets = _load_secrets(str(current.get("provider") or "deepseek"))
+    current.update(provider_switch_defaults(current, values))
     allowed = {
         "wechat_api_url",
         "wechat_local_source_dir",
@@ -404,6 +431,7 @@ def save_desktop_settings(values: dict[str, Any]) -> dict[str, Any]:
         "model",
         "remembered_models",
         "thinking",
+        "gemini_thinking_level",
         "reasoning_effort",
         "export_root",
         "image_dpi",
@@ -428,20 +456,25 @@ def save_desktop_settings(values: dict[str, Any]) -> dict[str, Any]:
     for key in allowed:
         if key in values:
             current[key] = values[key]
-    current["provider"] = str(current.get("provider") or "deepseek").strip().lower()
-    if current["provider"] not in {"deepseek", "openai-compatible"}:
-        raise ValueError("AI Provider 仅支持 DeepSeek 或 OpenAI Compatible。")
+    current["provider"] = str(current["provider"]).strip().lower()
+    if current["provider"] not in AI_PROVIDERS:
+        raise ValueError("AI Provider 仅支持 DeepSeek、Google Gemini 或 OpenAI Compatible。")
     current["model"] = normalize_desktop_model(
         current["provider"], str(current.get("model") or "")
     )
     current["remembered_models"] = _normalize_remembered_models(
         current.get("remembered_models")
     )
-    current["api_url"] = normalize_chat_completions_url(
+    current["gemini_thinking_level"] = normalize_gemini_thinking_level(
+        current.get("gemini_thinking_level")
+    ) if current["provider"] == "gemini" else DEFAULT_GEMINI_THINKING_LEVEL
+    current["api_url"] = normalize_provider_api_url(
         str(current.get("api_url") or ""), current["provider"]
     )
     current["thinking"] = bool(current.get("thinking", False)) if current["provider"] == "deepseek" else False
-    effort = str(current.get("reasoning_effort") or DEFAULT_DEEPSEEK_REASONING_EFFORT).strip().lower()
+    effort = DEFAULT_DEEPSEEK_REASONING_EFFORT
+    if current["provider"] == "deepseek":
+        effort = str(current.get("reasoning_effort") or DEFAULT_DEEPSEEK_REASONING_EFFORT).strip().lower()
     if effort not in {"high", "max"}:
         raise ValueError("DeepSeek Reasoning Effort 只能是 high 或 max。")
     current["reasoning_effort"] = effort
@@ -481,7 +514,7 @@ def remember_desktop_model(provider: str, model: str) -> dict[str, Any]:
 
     normalized_provider = (provider or "").strip().lower()
     if normalized_provider not in AI_PROVIDERS:
-        raise ValueError("AI Provider 仅支持 DeepSeek 或 OpenAI Compatible。")
+        raise ValueError("AI Provider 仅支持 DeepSeek、Google Gemini 或 OpenAI Compatible。")
     normalized_model = normalize_desktop_model(normalized_provider, model)
     current = load_desktop_settings(include_secret=False)
     remembered = _normalize_remembered_models(current.get("remembered_models"))

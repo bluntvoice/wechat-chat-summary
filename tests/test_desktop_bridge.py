@@ -112,6 +112,63 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertFalse(result["ai_called"])
         self.assertEqual(result["days"][0]["message_count"], 1)
 
+    def test_gemini_connection_budget_and_snapshot_verification(self) -> None:
+        settings = {
+            "provider": "gemini", "model": "Gemini-Next", "gemini_thinking_level": "medium",
+            "api_url": "https://proxy.example", "api_key": "test-key",
+        }
+        with patch("group_insight.desktop_bridge.GeminiClient") as factory:
+            client = factory.return_value
+            client.model = "Gemini-Next"
+            for response_model in ("gemini-next", "GEMINI-Next-20270101"):
+                client.last_response_model = response_model
+                self.assertTrue(_test_ai(settings)["model_verified"])
+                self.assertEqual(client.chat_json.call_args.kwargs["max_tokens"], 1024)
+                self.assertEqual(factory.call_args.kwargs["thinking_level"], "medium")
+                self.assertNotIn("reasoning_effort", factory.call_args.kwargs)
+            client.last_response_model = ""
+            with self.assertRaisesRegex(RuntimeError, "modelVersion"):
+                _test_ai(settings)
+            client.last_response_model = "Gemini-NextGen"
+            with self.assertRaisesRegex(RuntimeError, "不一致"):
+                _test_ai(settings)
+        for provider, name in (("deepseek", "DeepSeekClient"), ("openai-compatible", "OpenAICompatibleClient")):
+            with patch(f"group_insight.desktop_bridge.{name}") as factory:
+                client = factory.return_value
+                client.model = client.last_response_model = "model"
+                _test_ai({**settings, "provider": provider, "model": "model"})
+                self.assertEqual(client.chat_json.call_args.kwargs["max_tokens"], 32)
+                self.assertNotIn("thinking_level", factory.call_args.kwargs)
+
+    def test_gemini_generation_passes_only_its_own_key_and_options(self) -> None:
+        with TemporaryDirectory() as temp_dir, patch.dict(os.environ, {
+            "WECHAT_CHAT_SUMMARY_DATA_DIR": temp_dir,
+            "DEEPSEEK_API_KEY": "other", "OPENAI_COMPATIBLE_API_KEY": "other",
+            "AI_API_KEY": "legacy", "GEMINI_THINKING_LEVEL": "high",
+        }), patch("group_insight.desktop_bridge.subprocess.run", side_effect=InterruptedError) as run:
+            settings = {
+                "provider": "gemini", "api_url": "https://proxy.example/gemini",
+                "model": "NewModel", "api_key": "gem-private", "export_root": temp_dir,
+                "thinking": True, "reasoning_effort": "max",
+            }
+            payload = {"chat": "room", "start": "2027-01-01", "end": "2027-01-02"}
+            for level in ("medium", ""):
+                with self.assertRaises(InterruptedError):
+                    _generate({**settings, "gemini_thinking_level": level}, payload)
+                command = run.call_args.args[0]
+                env = run.call_args.kwargs["env"]
+                self.assertEqual(env["GEMINI_API_KEY"], "gem-private")
+                self.assertEqual(env["GEMINI_THINKING_LEVEL"], level or "default")
+                self.assertFalse({"DEEPSEEK_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "AI_API_KEY"} & env.keys())
+                self.assertEqual(command[command.index("--api-url") + 1], "https://proxy.example/gemini/v1beta")
+                self.assertNotIn("gem-private", command)
+                self.assertNotIn("--thinking", command)
+                self.assertNotIn("--reasoning-effort", command)
+                if level:
+                    self.assertEqual(command[command.index("--gemini-thinking-level") + 1], level)
+                else:
+                    self.assertNotIn("--gemini-thinking-level", command)
+
     def test_ai_connection_reports_actual_response_model(self) -> None:
         class FakeClient:
             model = "deepseek-v4-flash"

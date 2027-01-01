@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { INITIAL_SETTINGS } from "../src/types/desktop.ts";
+import { INITIAL_SETTINGS, PROVIDER_LABELS } from "../src/types/desktop.ts";
 
 const settingsPage = readFileSync(new URL("../src/pages/SettingsPage.tsx", import.meta.url), "utf8");
 const rustBridge = readFileSync(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
@@ -29,6 +29,38 @@ test("generic provider settings do not render DeepSeek-only controls", () => {
   assert.match(settingsPage, /settings\.provider === "deepseek"/);
   assert.match(settingsPage, /Base URL \/ Chat Completions URL/);
   assert.match(settingsPage, /Reasoning Effort/);
+});
+
+test("Gemini switches to native defaults and uses its own key and model history", () => {
+  assert.equal(PROVIDER_LABELS.gemini, "Google Gemini");
+  assert.equal(INITIAL_SETTINGS.gemini_thinking_level, "");
+  assert.deepEqual(INITIAL_SETTINGS.remembered_models.gemini, []);
+  assert.match(settingsPage, /<option value="gemini">Google Gemini<\/option>/);
+  assert.match(settingsPage, /GEMINI_URL = "https:\/\/generativelanguage\.googleapis\.com\/v1beta"/);
+  assert.match(settingsPage, /gemini: \["gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3\.5-flash-lite"\]/);
+  assert.match(settingsPage, /suggestions\.includes\(model\) \? "内置建议"/);
+  assert.match(settingsPage, /function changeProvider[^]*?setApiKey\(""\)[^]*?model: MODEL_SUGGESTIONS\[provider\]\[0\]/);
+  assert.match(settingsPage, /gemini: settings\.gemini_api_key_configured/);
+  assert.match(settingsPage, /PROVIDER_LABELS\[saved\.provider\]/);
+  const generatePage = readFileSync(new URL("../src/pages/GeneratePage.tsx", import.meta.url), "utf8");
+  assert.match(generatePage, /PROVIDER_LABELS\[settings\.provider\]/);
+});
+
+test("thinking controls are scoped to their respective providers", () => {
+  const controls = [...settingsPage.matchAll(
+    /\{settings\.provider === "([^"]+)" && <div className="provider-options">([^]*?)<\/div>\}/g,
+  )];
+  assert.deepEqual(controls.map(([, provider]) => provider), ["deepseek", "gemini"]);
+  const [, , deepseek] = controls[0];
+  const [, , gemini] = controls[1];
+  assert.match(deepseek, /Reasoning Effort/);
+  assert.doesNotMatch(deepseek, /gemini_thinking_level/);
+  assert.match(gemini, /思考深度 \(Thinking Level\)/);
+  assert.match(gemini, /value=\{settings\.gemini_thinking_level\}/);
+  assert.match(gemini, /可用档位因模型而异/);
+  assert.doesNotMatch(gemini, /reasoning_effort|settings\.thinking/);
+  assert.deepEqual([...gemini.matchAll(/<option value="([^"]*)"/g)].map(([, level]) => level),
+    ["", "minimal", "low", "medium", "high", "xhigh"]);
 });
 
 test("model identifiers stay editable and the options can always be opened", () => {
